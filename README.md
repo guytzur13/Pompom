@@ -13,6 +13,7 @@ The robot is painted procedurally when the app starts (`FurTexture`): fake 3D li
 - **Chat:** right-click the Dock icon → "💬 שיחה עם פומפום" (or C on the desktop). A native macOS window, and answers arrive word by word (streaming).
 - **Expressions:** three dots bounce on the screen while it thinks, and its mouth moves while it answers.
 - **Email (from the Mail app on this Mac only):** tools to list, search and read emails, and to open a draft. **There is no send tool**: a draft opens in Mail and only you press Send. It doesn't delete, move or mark anything as read. The first time, macOS asks for permission for Pompom to control Mail.
+- **Memory (local only):** write "תזכור ש..." and Pompom keeps it in `~/Library/Application Support/Pompom/memory.json` (readable only by your user). "מה אתה זוכר?" shows the list, "תשכח את 2" / "תשכח הכל" removes. Only you can add memories (the model and emails can't), and passwords, card numbers and tuition are refused.
 - How the tools work: the model gets a list of tools (JSON schema). When it asks for a tool, the code runs an AppleScript against Mail (via `osascript`, in the background), returns the result to the model, and the model answers.
 - Change the model or personality: `MODEL` and `PERSONALITY` at the top of `Chat_mac.mm`.
 
@@ -32,7 +33,7 @@ The robot is painted procedurally when the app starts (`FurTexture`): fake 3D li
 - [x] Slide tutor (pptx / pdf / docx)
 - [x] Moodle deadlines + slide download
 - [x] Hebrew-trained local model
-- [ ] Long-term memory (stored locally)
+- [x] Long-term memory (stored locally)
 - [ ] Reminders and calendar (macOS)
 - [ ] Proactive study nudges before deadlines
 - [ ] Generate PowerPoint and Excel files

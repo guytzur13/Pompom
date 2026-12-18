@@ -31,6 +31,125 @@ static NSString* const PERSONALITY =
 static const int MAX_TOOL_ROUNDS = 4;
 static const NSUInteger MAX_HISTORY = 40;        // messages kept in memory per conversation
 
+// ---------------------------------------------------------------- memory (local, private)
+// Things Guy asked Pompom to remember, in one small file on this Mac only:
+//   ~/Library/Application Support/Pompom/memory.json   (only Guy's user can read it)
+// Only Guy adds to it, by writing "תזכור ש..." in the chat. The model can't write to it by itself,
+// so an email or a file can never plant things in Pompom's memory.
+// Passwords, card numbers and anything about tuition (שכר לימוד) are refused.
+static const NSUInteger MAX_MEMORIES = 100;
+static const NSUInteger MAX_MEMORY_CHARS = 300;
+
+static NSString* memoryPath() {
+    NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Pompom"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    return [dir stringByAppendingPathComponent:@"memory.json"];
+}
+
+static NSMutableArray* loadMemories() {
+    NSData* data = [NSData dataWithContentsOfFile:memoryPath()];
+    NSArray* list = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSMutableArray* out = [NSMutableArray array];
+    if ([list isKindOfClass:[NSArray class]])
+        for (id m in list) if ([m isKindOfClass:[NSString class]] && [m length] <= MAX_MEMORY_CHARS) [out addObject:m];
+    return out;
+}
+
+static void saveMemories(NSArray* list) {
+    NSData* data = [NSJSONSerialization dataWithJSONObject:list options:NSJSONWritingPrettyPrinted error:nil];
+    NSString* path = memoryPath();
+    if ([data writeToFile:path options:NSDataWritingAtomic error:nil])
+        [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions: @0600} ofItemAtPath:path error:nil];
+}
+
+// Why a fact must not be kept (nil = fine)
+static NSString* memoryRefusal(NSString* fact) {
+    NSString* low = fact.lowercaseString;
+    for (NSString* w in @[@"שכר לימוד", @"שכ\"ל", @"tuition", @"מידענט"])
+        if ([low containsString:w]) return @"את זה אני לא שומר. שכר לימוד ומידענט מחוץ לתחום שלי לגמרי 🙅";
+    for (NSString* w in @[@"סיסמ", @"password", @"passcode", @"קוד אימות", @"pin", @"cvv", @"אשראי", @"credit card"])
+        if ([low containsString:w]) return @"סיסמאות, קודים ופרטי אשראי אני לא שומר, גם לא בזיכרון המקומי. עדיף שזה יישאר רק אצלך 🔒";
+    if ([fact rangeOfString:@"\\d[\\d -]{11,}\\d" options:NSRegularExpressionSearch].location != NSNotFound)
+        return @"זה נראה כמו מספר כרטיס או חשבון, ואת זה אני לא שומר 🔒";
+    return nil;
+}
+
+// The memories, as text for the model's instructions
+static NSString* memoryPrompt() {
+    NSArray* list = loadMemories();
+    if (list.count == 0) return @"";
+    NSMutableString* m = [NSMutableString stringWithString:
+        @"\n\nTHINGS GUY ASKED YOU TO REMEMBER (facts about him; use them naturally when relevant, never invent new ones):\n"];
+    for (NSString* f in list) [m appendFormat:@"- %@\n", f];
+    return m;
+}
+
+// "תזכור ש...", "מה אתה זוכר?", "תשכח את ...", "תשכח הכל": handled here in code, not by the model.
+// Returns Pompom's answer, or nil if the message isn't about memory.
+static NSString* handleMemoryCommand(NSString* text) {
+    NSString* t = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString* (^after)(NSArray*) = ^NSString*(NSArray* prefixes) {
+        for (NSString* p in prefixes) {
+            if (t.length < p.length || [t compare:p options:NSCaseInsensitiveSearch range:NSMakeRange(0, p.length)] != NSOrderedSame) continue;
+            // a whole word only: "תזכור" yes, "תזכורת" no; "שכח" yes, "שכחתי" no (a prefix ending in ש or : is complete)
+            unichar last = [p characterAtIndex:p.length - 1];
+            if (t.length > p.length && last != u'ש' && last != ':') {
+                unichar next = [t characterAtIndex:p.length];
+                if (![[NSCharacterSet characterSetWithCharactersInString:@" :,\n"] characterIsMember:next]) continue;
+            }
+            {
+                NSString* rest = [t substringFromIndex:p.length];
+                return [rest stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" :,.-\n"]];
+            }
+        }
+        return nil;
+    };
+    NSArray* askWhat = @[@"מה אתה זוכר", @"מה אתה זוכר עליי", @"מה אתה זוכר עלי", @"מה אתה יודע עליי", @"מה אתה יודע עלי", @"מה בזיכרון"];
+    for (NSString* q in askWhat)
+        if ([t hasPrefix:q] && t.length <= q.length + 6) {   // the question itself, not "מה אתה זוכר מהשיעור..."
+            NSArray* list = loadMemories();
+            if (list.count == 0) return @"עוד לא ביקשת ממני לזכור כלום 🙂 תכתוב \"תזכור ש...\" ואני אשמור את זה.";
+            NSMutableString* out = [NSMutableString stringWithString:@"זה מה שאני זוכר 🧠\n"];
+            [list enumerateObjectsUsingBlock:^(NSString* f, NSUInteger i, BOOL*) { [out appendFormat:@"\n%lu. %@", (unsigned long)(i + 1), f]; }];
+            [out appendString:@"\n\nאפשר לכתוב \"תשכח את 2\" או \"תשכח הכל\"."];
+            return out;
+        }
+    if ([t hasPrefix:@"תשכח הכל"] || [t hasPrefix:@"תשכח את הכל"] || [t hasPrefix:@"מחק את הזיכרון"]) {
+        saveMemories(@[]);
+        return @"מחקתי את כל מה שזכרתי. דף חלק ✨";
+    }
+    NSString* forget = after(@[@"תשכח את", @"תשכח ש", @"תשכח"]);
+    if (forget) {
+        NSMutableArray* list = loadMemories();
+        NSInteger num = forget.integerValue;
+        NSInteger index = (num >= 1 && num <= (NSInteger)list.count && [forget isEqualToString:[NSString stringWithFormat:@"%ld", (long)num]]) ? num - 1 : -1;
+        if (index < 0 && forget.length >= 2)
+            for (NSUInteger i = 0; i < list.count; ++i)
+                if ([list[i] rangeOfString:forget options:NSCaseInsensitiveSearch].location != NSNotFound) { index = (NSInteger)i; break; }
+        if (index < 0) return @"לא מצאתי את זה בזיכרון. תכתוב \"מה אתה זוכר\" כדי לראות את הרשימה.";
+        NSString* gone = [[list[index] retain] autorelease];
+        [list removeObjectAtIndex:index];
+        saveMemories(list);
+        return [NSString stringWithFormat:@"שכחתי: \"%@\" 👍", gone];
+    }
+    NSString* fact = after(@[@"תזכור ש", @"תזכור את זה ש", @"תזכור:", @"תזכור", @"זכור ש", @"זכור", @"remember that", @"remember"]);
+    if (fact) {
+        if (fact.length < 2) return @"מה לזכור? תכתוב למשל \"תזכור שהמבחן בסטטיסטיקה ב-5 בפברואר\".";
+        if (fact.length > MAX_MEMORY_CHARS) return @"זה קצת ארוך מדי בשבילי 😅 תנסה במשפט אחד קצר.";
+        NSString* no = memoryRefusal(fact);
+        if (no) return no;
+        NSMutableArray* list = loadMemories();
+        if (![list containsObject:fact]) {
+            [list addObject:fact];
+            while (list.count > MAX_MEMORIES) [list removeObjectAtIndex:0];   // the oldest goes first
+            saveMemories(list);
+        }
+        return [NSString stringWithFormat:@"שמרתי בזיכרון 🧠 \"%@\"\nזה נשאר רק במחשב שלך.", fact];
+    }
+    return nil;
+}
+
 static std::atomic<int> g_chatState{0};
 static NSImage* g_face = nil;            // Pompom's face, shown next to each of its answers   // 0 = idle, 1 = thinking, 2 = talking
 
@@ -497,6 +616,11 @@ static NSArray* readLessonFile(NSString* path) {
 - (void)sendText:(NSString*)text {
     if (busy) return;
     [self appendName:@"You" text:text mine:YES];
+    NSString* memoryAnswer = handleMemoryCommand(text);
+    if (memoryAnswer) {               // remember / forget: done right here, nothing goes to the model
+        [self appendName:@"Pompom" text:memoryAnswer mine:NO];
+        return;
+    }
     busy = YES;
     toolRounds = 0;
     [self appendName:@"Pompom" text:@"" mine:NO];
@@ -663,7 +787,7 @@ static NSArray* readLessonFile(NSString* path) {
     else if (pendingPos < 0) focusSlide = MAX(0, lessonPos - 1);
 
     NSMutableArray* messages = [NSMutableArray arrayWithObject:@{@"role": @"system",
-        @"content": [NSString stringWithFormat:@"%@\n%@", TUTOR_RULES, [self lessonMaterial]]}];
+        @"content": [NSString stringWithFormat:@"%@%@\n%@", TUTOR_RULES, memoryPrompt(), [self lessonMaterial]]}];
     trimHistory(tutorHistory, MAX_HISTORY);
     NSUInteger keep = MIN((NSUInteger)8, tutorHistory.count);   // the last few turns of the lesson
     [messages addObjectsFromArray:[tutorHistory subarrayWithRange:NSMakeRange(tutorHistory.count - keep, keep)]];
@@ -695,7 +819,8 @@ static void trimHistory(NSMutableArray* h, NSUInteger maxCount) {
 // One request to the local model. Streaming = the answer arrives word by word.
 - (void)askModel {
     trimHistory(history, MAX_HISTORY);
-    NSMutableArray* messages = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": PERSONALITY}];
+    NSMutableArray* messages = [NSMutableArray arrayWithObject:@{@"role": @"system",
+        @"content": [PERSONALITY stringByAppendingString:memoryPrompt()]}];
     [messages addObjectsFromArray:history];
     NSMutableDictionary* body = [NSMutableDictionary dictionaryWithDictionary:
         @{@"model": MODEL, @"messages": messages, @"stream": @YES, @"think": @NO, @"keep_alive": @"30m"}];

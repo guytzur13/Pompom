@@ -21,8 +21,8 @@ public:
     // otherwise the built-in procedural plush is used.
     explicit Pet(sf::Vector2f position, const std::string& assetsFolder = "");
     bool usesImages() const { return m_useImages; }
-    void toggleStyle() { m_style = (m_style == Style::Robot) ? Style::Plush : Style::Robot; }
-    void setStyle(Style style) { m_style = style; }
+    void toggleStyle() { m_style = Style::Robot; }   // Pompom is a robot only (the plush look is turned off)
+    void setStyle(Style) { m_style = Style::Robot; }   // robot only
     // While chatting: 0 = not, 1 = thinking (dots on the screen), 2 = talking (mouth moves)
     void setChatState(int state) { m_chatState = state; if (state != 0) m_idleTimer = 0.f; }
     // Sounds Pompom wants to make (the app plays them). Returns false when there are none left.

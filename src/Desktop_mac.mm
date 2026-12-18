@@ -49,7 +49,6 @@ static id dockMenuImp(id, SEL, id) {
     [menu addItem:dockItem(@"💬 שיחה עם פומפום", desktop::DockEvent::OpenChat)];
     [menu addItem:[NSMenuItem separatorItem]];
     [menu addItem:dockItem(@"⚡ טעינה", desktop::DockEvent::Feed)];
-    [menu addItem:dockItem(@"החלפת מראה (רובוט / פרווה)", desktop::DockEvent::ToggleLook)];
     [menu addItem:dockItem(@"העברה לשולחן העבודה", desktop::DockEvent::ToggleHome)];
     [menu addItem:dockItem(g_soundOn ? @"🔇 השתקת צלילים" : @"🔊 הפעלת צלילים", desktop::DockEvent::ToggleSound)];
     return menu;

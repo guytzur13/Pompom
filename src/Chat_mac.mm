@@ -29,6 +29,7 @@ static NSString* const PERSONALITY =
      "You CANNOT send email. When Guy wants to reply or write an email, use create_draft: it opens a draft in Mail "
      "for Guy to review, and only Guy can press Send. Never claim you sent anything.";
 static const int MAX_TOOL_ROUNDS = 4;
+static const NSUInteger MAX_HISTORY = 40;        // messages kept in memory per conversation
 
 static std::atomic<int> g_chatState{0};
 static NSImage* g_face = nil;            // Pompom's face, shown next to each of its answers   // 0 = idle, 1 = thinking, 2 = talking
@@ -54,11 +55,21 @@ static NSString* runAppleScript(NSString* script) {
     task.standardOutput = outPipe;
     task.standardError = errPipe;
     @try { [task launch]; } @catch (NSException*) { return @"Error: could not run AppleScript."; }
+    // stderr is read at the same time as stdout, so a long error message can never block osascript (and Pompom)
+    __block NSData* err = nil;
+    NSFileHandle* errHandle = [errPipe fileHandleForReading];
+    dispatch_semaphore_t errDone = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        err = [[errHandle readDataToEndOfFile] retain];
+        dispatch_semaphore_signal(errDone);
+    });
     [[inPipe fileHandleForWriting] writeData:[script dataUsingEncoding:NSUTF8StringEncoding]];
     [[inPipe fileHandleForWriting] closeFile];
     NSData* out = [[outPipe fileHandleForReading] readDataToEndOfFile];
-    NSData* err = [[errPipe fileHandleForReading] readDataToEndOfFile];
     [task waitUntilExit];
+    dispatch_semaphore_wait(errDone, DISPATCH_TIME_FOREVER);
+    dispatch_release(errDone);
+    [err autorelease];
     NSString* text = [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] autorelease];
     if (task.terminationStatus != 0) {
         NSString* e = [[[NSString alloc] initWithData:err encoding:NSUTF8StringEncoding] autorelease];
@@ -209,6 +220,8 @@ static NSString* const TUTOR_RULES =
      "numbered lines and a few emoji.\n"
      "- The slide text was extracted automatically, so pictures and diagrams are missing. If a slide seems to rely on a picture, say so.\n";
 
+static const NSUInteger MAX_COMMAND_OUTPUT = 64 * 1024 * 1024;   // 64 MB
+
 // Runs a small command-line tool and returns what it printed (used for the built-in /usr/bin/unzip)
 static NSData* runCommand(NSString* path, NSArray* args) {
     NSTask* task = [[[NSTask alloc] init] autorelease];
@@ -218,16 +231,25 @@ static NSData* runCommand(NSString* path, NSArray* args) {
     task.standardOutput = outPipe;
     task.standardError = [NSFileHandle fileHandleWithNullDevice];
     @try { [task launch]; } @catch (NSException*) { return nil; }
-    NSData* out = [[outPipe fileHandleForReading] readDataToEndOfFile];
+    // Read at most MAX_COMMAND_OUTPUT: a broken or booby-trapped file (a "zip bomb") can't fill the Mac's memory
+    NSMutableData* out = [NSMutableData data];
+    NSFileHandle* reader = [outPipe fileHandleForReading];
+    BOOL tooBig = NO;
+    while (true) {
+        NSData* chunk = [reader availableData];
+        if (chunk.length == 0) break;
+        if (out.length + chunk.length > MAX_COMMAND_OUTPUT) { tooBig = YES; [task terminate]; break; }
+        [out appendData:chunk];
+    }
     [task waitUntilExit];
-    return task.terminationStatus == 0 ? out : nil;
+    return (!tooBig && task.terminationStatus == 0) ? out : nil;
 }
 static NSData* zipEntry(NSString* zip, NSString* entry) { return runCommand(@"/usr/bin/unzip", @[@"-p", zip, entry]); }
 
 // All the text in an Office XML file, one line per paragraph (works for PowerPoint <a:p>/<a:t> and Word <w:p>/<w:t>)
 static NSString* officeXmlText(NSData* xml) {
     if (!xml) return @"";
-    NSXMLDocument* doc = [[[NSXMLDocument alloc] initWithData:xml options:0 error:nil] autorelease];
+    NSXMLDocument* doc = [[[NSXMLDocument alloc] initWithData:xml options:NSXMLNodeLoadExternalEntitiesNever error:nil] autorelease];
     if (!doc) return @"";
     NSMutableArray* lines = [NSMutableArray array];
     for (NSXMLNode* p in [doc nodesForXPath:@"//*[local-name()='p']" error:nil]) {
@@ -293,6 +315,8 @@ static NSArray* splitIntoParts(NSString* text) {
 }
 
 static NSArray* readLessonFile(NSString* path) {
+    NSDictionary* attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    if (!attrs || [attrs fileSize] > 300ULL * 1024 * 1024) return nil;   // nothing bigger than 300 MB
     NSString* ext = path.pathExtension.lowercaseString;
     if ([ext isEqualToString:@"pptx"]) return readPptx(path);
     if ([ext isEqualToString:@"pdf"]) return readPdf(path);
@@ -640,6 +664,7 @@ static NSArray* readLessonFile(NSString* path) {
 
     NSMutableArray* messages = [NSMutableArray arrayWithObject:@{@"role": @"system",
         @"content": [NSString stringWithFormat:@"%@\n%@", TUTOR_RULES, [self lessonMaterial]]}];
+    trimHistory(tutorHistory, MAX_HISTORY);
     NSUInteger keep = MIN((NSUInteger)8, tutorHistory.count);   // the last few turns of the lesson
     [messages addObjectsFromArray:[tutorHistory subarrayWithRange:NSMakeRange(tutorHistory.count - keep, keep)]];
     NSDictionary* body = @{@"model": MODEL, @"messages": messages, @"stream": @YES, @"think": @NO, @"keep_alive": @"30m",
@@ -658,8 +683,18 @@ static NSArray* readLessonFile(NSString* path) {
     [[session dataTaskWithRequest:request] resume];
 }
 
+// Keep only the recent part of a conversation, so a long session doesn't grow Pompom's memory forever.
+// It always starts again at one of Guy's messages (never in the middle of a tool call and its answer).
+static void trimHistory(NSMutableArray* h, NSUInteger maxCount) {
+    if (h.count <= maxCount) return;
+    NSUInteger cut = h.count - maxCount;
+    while (cut < h.count && ![[h[cut] objectForKey:@"role"] isEqual:@"user"]) ++cut;
+    [h removeObjectsInRange:NSMakeRange(0, MIN(cut, h.count - 1))];
+}
+
 // One request to the local model. Streaming = the answer arrives word by word.
 - (void)askModel {
+    trimHistory(history, MAX_HISTORY);
     NSMutableArray* messages = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": PERSONALITY}];
     [messages addObjectsFromArray:history];
     NSMutableDictionary* body = [NSMutableDictionary dictionaryWithDictionary:
@@ -681,6 +716,7 @@ static NSArray* readLessonFile(NSString* path) {
 
 - (void)URLSession:(NSURLSession*)s dataTask:(NSURLSessionDataTask*)task didReceiveData:(NSData*)data {
     [pending appendData:data];
+    if (pending.length > 16 * 1024 * 1024) { [pending setLength:0]; return; }   // a broken stream can't grow forever
     while (true) {
         NSRange nl = [pending rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, pending.length)];
         if (nl.location == NSNotFound) break;
@@ -837,12 +873,15 @@ void ensureBrain() {
     NSURLSession* s = [NSURLSession sessionWithConfiguration:config];
     NSURL* tagsURL = [NSURL URLWithString:@"http://127.0.0.1:11434/api/tags"];
     [[s dataTaskWithURL:tagsURL completionHandler:^(NSData* data, NSURLResponse*, NSError* error) {
-        if (error || !data) return;   // Ollama isn't running - try again next launch
+        if (error || !data) { [s finishTasksAndInvalidate]; return; }   // Ollama isn't running - try again next launch
         NSDictionary* tags = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         NSArray* models = [tags isKindOfClass:[NSDictionary class]] ? tags[@"models"] : nil;
         if ([models isKindOfClass:[NSArray class]])
             for (NSDictionary* m in models)
-                if ([m isKindOfClass:[NSDictionary class]] && [m[@"name"] isEqual:MAIN_MODEL]) return;   // already here
+                if ([m isKindOfClass:[NSDictionary class]] && [m[@"name"] isEqual:MAIN_MODEL]) {   // already here
+                    [s finishTasksAndInvalidate];
+                    return;
+                }
         NSMutableURLRequest* pull = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"http://127.0.0.1:11434/api/pull"]];
         pull.HTTPMethod = @"POST";
         [pull setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -852,6 +891,7 @@ void ensureBrain() {
             if (!pullError && [text containsString:@"\"success\""])
                 dispatch_async(dispatch_get_main_queue(), ^{ MODEL = MAIN_MODEL; });
         }] resume];
+        [s finishTasksAndInvalidate];   // the session goes away by itself after the download
     }] resume];
 }
 

@@ -183,12 +183,20 @@ void enableStartAtLogin() {
     std::string plist = dir + "/com.pompom.desktoppet.plist";
     [[NSFileManager defaultManager] createDirectoryAtPath:[NSString stringWithUTF8String:dir.c_str()]
                               withIntermediateDirectories:YES attributes:nil error:nil];
+    // the program path goes inside XML: escape it, so an unusual folder name can't break the file
+    std::string safeProgram;
+    for (char c : program) {
+        if (c == '&') safeProgram += "&amp;";
+        else if (c == '<') safeProgram += "&lt;";
+        else if (c == '>') safeProgram += "&gt;";
+        else safeProgram += c;
+    }
     std::ofstream out(plist);
     out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
            "<plist version=\"1.0\">\n<dict>\n"
            "    <key>Label</key><string>com.pompom.desktoppet</string>\n"
-           "    <key>ProgramArguments</key><array><string>" << program << "</string></array>\n"
+           "    <key>ProgramArguments</key><array><string>" << safeProgram << "</string></array>\n"
            "    <key>RunAtLoad</key><true/>\n"
            "</dict>\n</plist>\n";
 }
@@ -196,7 +204,7 @@ void enableStartAtLogin() {
 void becomeSingleInstance() {
     static int lockFd = -1;   // kept open for the whole run - the lock lives as long as the program
     std::string path = std::string(NSTemporaryDirectory().UTF8String) + "pompom.lock";
-    lockFd = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+    lockFd = open(path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
     if (lockFd < 0) return;
 
     if (flock(lockFd, LOCK_EX | LOCK_NB) != 0) {

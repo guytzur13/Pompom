@@ -17,6 +17,7 @@ float colorDistance(sf::Color a, sf::Color b) {
 void removePlainBackground(sf::Image& img) {
     sf::Vector2u size = img.getSize();
     const int w = static_cast<int>(size.x), h = static_cast<int>(size.y);
+    if (w < 2 || h < 2) return;                          // empty or tiny picture: nothing to do
 
     sf::Color corners[4] = {img.getPixel(0, 0), img.getPixel(w - 1, 0), img.getPixel(0, h - 1), img.getPixel(w - 1, h - 1)};
     for (auto& c : corners)

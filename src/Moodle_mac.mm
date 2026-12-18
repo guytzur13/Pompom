@@ -45,6 +45,7 @@ static BOOL saveToken(NSString* token) {
     deleteToken();
     NSDictionary* item = @{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: KEYCHAIN_SERVICE,
                            (id)kSecAttrAccount: @"token", (id)kSecAttrLabel: @"Pompom - Moodle",
+                           (id)kSecAttrAccessible: (id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                            (id)kSecValueData: [token dataUsingEncoding:NSUTF8StringEncoding]};
     return SecItemAdd((CFDictionaryRef)item, NULL) == errSecSuccess;
 }
@@ -67,6 +68,28 @@ static NSString* formEncode(NSDictionary* params) {
     return [parts componentsJoinedByString:@"&"];
 }
 
+// Pompom's own private connection to Moodle: nothing is saved on disk (no cache, no cookies), so the
+// token and your course data never end up in a cache folder.
+static NSURLSession* moodleSession() {
+    static NSURLSession* s = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration* config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.URLCache = nil;
+        config.HTTPCookieStorage = nil;
+        config.HTTPShouldSetCookies = NO;
+        config.TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
+        s = [[NSURLSession sessionWithConfiguration:config] retain];
+    });
+    return s;
+}
+
+// Only https addresses on this Moodle's own host
+static BOOL isMoodleHTTPS(NSString* url) {
+    NSURLComponents* c = [NSURLComponents componentsWithString:url ?: @""];
+    return c && [c.scheme.lowercaseString isEqualToString:@"https"] && c.host.length > 0;
+}
+
 static void postForm(NSString* url, NSDictionary* params, void (^done)(id json, NSString* error)) {
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
     request.HTTPMethod = @"POST";
@@ -74,7 +97,7 @@ static void postForm(NSString* url, NSDictionary* params, void (^done)(id json, 
     [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
     request.HTTPBody = [formEncode(params) dataUsingEncoding:NSUTF8StringEncoding];
     void (^callback)(id, NSString*) = [[done copy] autorelease];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:request
+    [[moodleSession() dataTaskWithRequest:request
                                      completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
         id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         NSString* problem = nil;
@@ -95,6 +118,7 @@ static void callMoodle(NSString* function, NSDictionary* params, void (^done)(id
     NSString* token = loadToken();
     NSString* base = moodleURL();
     if (!token || !base) { done(nil, @"עוד לא התחברנו ל-Moodle."); return; }
+    if (!isMoodleHTTPS(base)) { done(nil, @"blocked: Moodle address is not https"); return; }
     NSMutableDictionary* all = [NSMutableDictionary dictionaryWithDictionary:params ?: @{}];
     all[@"wstoken"] = token;
     all[@"wsfunction"] = function;
@@ -303,17 +327,28 @@ NSString* moodleFolder() {
 }
 
 static NSString* safeName(NSString* s) {
-    NSString* t = [[s componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\\"]]
-                   componentsJoinedByString:@"-"];
-    t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![s isKindOfClass:[NSString class]]) s = @"";
+    NSMutableCharacterSet* bad = [NSMutableCharacterSet characterSetWithCharactersInString:@"/:\\"];
+    [bad formUnionWithCharacterSet:[NSCharacterSet controlCharacterSet]];
+    NSString* t = [[s componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"-"];
+    t = [t stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n."]];   // no "..", no hidden files
+    if (t.length > 120) t = [t substringToIndex:120];
     return t.length ? t : @"קורס";
+}
+
+// The final path must stay inside ~/Documents/Pompom Moodle
+static BOOL insideMoodleFolder(NSString* path) {
+    NSString* root = [moodleFolder().stringByStandardizingPath stringByAppendingString:@"/"];
+    return [path.stringByStandardizingPath hasPrefix:root];
 }
 
 // Only files from this Moodle's own file service, never another address
 static NSURL* downloadURL(NSString* fileurl, NSString* token) {
+    if (![fileurl isKindOfClass:[NSString class]] || !token || !moodleURL()) return nil;
     NSURLComponents* file = [NSURLComponents componentsWithString:fileurl];
     NSURLComponents* site = [NSURLComponents componentsWithString:moodleURL()];
-    if (!file || ![file.host isEqualToString:site.host] || ![file.scheme isEqualToString:@"https"]) return nil;
+    if (!file || !site.host || ![file.host.lowercaseString isEqualToString:site.host.lowercaseString] ||
+        ![file.scheme.lowercaseString isEqualToString:@"https"]) return nil;
     if (![file.path containsString:@"/webservice/pluginfile.php/"]) return nil;
     NSMutableArray* items = [NSMutableArray arrayWithArray:file.queryItems ?: @[]];
     [items addObject:[NSURLQueryItem queryItemWithName:@"token" value:token]];
@@ -362,14 +397,19 @@ void moodleDownloadSlides(void (^progress)(NSString* status), void (^done)(NSStr
                                 if (![f[@"type"] isEqual:@"file"] || ![name isKindOfClass:[NSString class]]) continue;
                                 if (![types containsObject:name.pathExtension.lowercaseString]) continue;
                                 NSString* target = [dir stringByAppendingPathComponent:safeName(name)];
+                                if (!insideMoodleFolder(target)) continue;
+                                if ([f[@"filesize"] unsignedLongLongValue] > 300ULL * 1024 * 1024) continue;   // no huge files (disk space)
                                 NSDictionary* attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:target error:nil];
                                 if (attrs && [attrs fileSize] == [f[@"filesize"] unsignedLongLongValue]) continue;   // already have it
                                 NSURL* url = downloadURL(f[@"fileurl"], token);
                                 if (!url) continue;
                                 dispatch_group_enter(downloads);
-                                [[[NSURLSession sharedSession] downloadTaskWithURL:url
+                                [[moodleSession() downloadTaskWithURL:url
                                     completionHandler:^(NSURL* location, NSURLResponse* response, NSError* dlError) {
-                                    if (location && !dlError && [(NSHTTPURLResponse*)response statusCode] == 200) {
+                                    NSURL* finalURL = response.URL;   // after any redirect: still the same Moodle, over https
+                                    BOOL sameSite = [finalURL.scheme isEqualToString:@"https"] && [finalURL.host isEqualToString:url.host];
+                                    if (location && !dlError && sameSite && [response isKindOfClass:[NSHTTPURLResponse class]] &&
+                                        [(NSHTTPURLResponse*)response statusCode] == 200) {
                                         NSFileManager* fm = [NSFileManager defaultManager];
                                         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
                                         [fm removeItemAtPath:target error:nil];

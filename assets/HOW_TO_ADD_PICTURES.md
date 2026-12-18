@@ -1,7 +1,7 @@
 # Pompom pictures
 
 Put pictures of Pompom in this folder and the game will use them automatically.
-If there is no `pet_idle.png`, the built-in plush that the code paints itself is used.
+If there is no `pet_idle.png`, the built-in robot that the code paints itself is used.
 
 | File | When it's shown | Required? |
 |---|---|---|
@@ -36,50 +36,6 @@ For the other moods use the same lines as below ("The exact same character..."),
 
 Note: the robot is white, so ask for a **light gray** background (not white) or a transparent PNG; otherwise automatic removal may eat into the robot.
 
-### Plush version
-
-Create the main picture first, then each extra picture **in the same chat** so the character stays consistent.
-
-**1. pet_idle**
-```
-A cute original plush toy character, high quality 3D render. A round, chubby little creature
-covered in long, soft, fluffy lilac-lavender fur. Two small round bear-like ears with pale pink
-insides. Shiny black bead eyes with small white highlights, a tiny cat-like "w" shaped smile,
-soft pink blush on the cheeks. Short stubby arms and two short round feet. Full body, front view,
-standing, centered, nothing cropped. Soft studio lighting. Plain pure white background,
-no shadow on the background, no text, no logo.
-```
-
-**2. pet_happy**
-```
-The exact same character, same style, lighting and framing. Now very happy: eyes closed in
-happy upside-down U shapes, mouth open in a big smile, both arms raised up in the air.
-Plain pure white background.
-```
-
-**3. pet_sleep**
-```
-The exact same character, same style, lighting and framing. Now peacefully asleep while
-standing: eyes closed, relaxed calm face, arms resting down, slightly slouched.
-Plain pure white background.
-```
-
-**4. pet_hungry**
-```
-The exact same character, same style, lighting and framing. Now hungry: big pleading shiny eyes,
-small sad mouth, both hands holding its tummy. Plain pure white background.
-```
-
-**5. pet_eat**
-```
-The exact same character, same style, lighting and framing. Now happily eating a chocolate chip
-cookie held in both hands, taking a bite, a few crumbs. Plain pure white background.
-```
-
-**6. pet_blink** – the easiest way: upload pet_idle and ask
-```
-Edit this image: change only the eyes so they are gently closed (curved lines). Keep everything else identical.
-```
 
 ## Tips
 - Square images (1024×1024) work best. The size of the drawn character can be changed via `m_imageHeight` in `Pet.h`.

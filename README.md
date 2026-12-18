@@ -1,4 +1,4 @@
-# Pompom 🤖💜 – a desktop pet in C++ / SFML
+# Pompom 🤖 – a desktop robot in C++ / SFML
 
 > 🚧 **Work in progress.** Pompom is turning into a private, offline personal study assistant: a cute robot that lives in the macOS Dock, explains lecture slides, and keeps track of college deadlines – with an AI model that runs entirely on the Mac.
 
@@ -71,7 +71,7 @@ The robot is a real 3D model that the graphics card renders every frame (`Robot3
 - Breathes, blinks, and its eyes follow your mouse anywhere on the screen
 - **Click it** → it jumps, raises its arms and waves, and hearts come out
 - **Right click / F** → feed it (charging with sparks)
-- Over time it gets **hungry** (bar at the bottom): big eyes, a sad face, and it its ears wiggle, it flaps its arms and hops to get your attention
+- Over time it gets **hungry** (bar at the bottom): big eyes, a sad face, a low battery, and it flaps its arms and hops to get your attention
 - Leave it alone for 25 seconds → it **falls asleep** and Z's float up. **Touch it** → it wakes up and waves at you with a smile.
 - **Drag** Pompom anywhere on the screen. **Esc / Q** (after clicking it) quits.
 
